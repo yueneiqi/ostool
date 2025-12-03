@@ -8,7 +8,11 @@ use ostool::{
     build,
     ctx::AppContext,
     menuconfig::{MenuConfigHandler, MenuConfigMode},
-    run::{cargo::CargoRunnerKind, qemu::RunQemuArgs, uboot::RunUbootArgs},
+    run::{
+        cargo::CargoRunnerKind,
+        qemu::RunQemuArgs,
+        uboot::{RunUbootArgs, load_uboot_config},
+    },
 };
 
 #[derive(Parser)]
@@ -99,58 +103,102 @@ async fn main() -> Result<()> {
             ctx.build(config).await?;
         }
         SubCommands::Run(args) => {
-            let config = ctx.perpare_build_config(args.config, false).await?;
-            match config.system {
-                build::config::BuildSystem::Cargo(config) => {
-                    let kind = match args.command {
-                        RunSubCommands::Qemu(qemu_args) => CargoRunnerKind::Qemu {
+            let build_cfg = ctx.perpare_build_config(args.config, false).await?;
+
+            let preloaded_uboot = match &args.command {
+                RunSubCommands::Uboot(uboot_args) => {
+                    Some(load_uboot_config(&ctx, uboot_args.uboot_config.clone()).await?)
+                }
+                _ => None,
+            };
+
+            match &build_cfg.system {
+                build::config::BuildSystem::Cargo(cargo_cfg) => match args.command {
+                    RunSubCommands::Qemu(qemu_args) => {
+                        let kind = CargoRunnerKind::Qemu {
                             qemu_config: qemu_args.qemu_config,
                             debug: qemu_args.debug,
                             dtb_dump: qemu_args.dtb_dump,
-                        },
-                        RunSubCommands::Uboot(uboot_args) => CargoRunnerKind::Uboot {
-                            uboot_config: uboot_args.uboot_config,
-                        },
-                    };
-                    ctx.cargo_run(&config, &kind).await?;
-                }
-                build::config::BuildSystem::Custom(custom_cfg) => {
-                    ctx.shell_run_cmd(&custom_cfg.build_cmd)?;
-                    ctx.set_elf_path(custom_cfg.elf_path.clone().into()).await;
-                    info!(
-                        "ELF {:?}: {}",
-                        ctx.arch,
-                        ctx.elf_path.as_ref().unwrap().display()
-                    );
-
-                    if custom_cfg.to_bin {
-                        ctx.objcopy_output_bin()?;
+                        };
+                        ctx.cargo_run(cargo_cfg, &kind).await?;
                     }
+                    RunSubCommands::Uboot(uboot_args) => {
+                        let skip_build = preloaded_uboot
+                            .as_ref()
+                            .map_or(false, |(_, cfg)| cfg.bin_path.is_some());
 
-                    match args.command {
-                        RunSubCommands::Qemu(qemu_args) => {
-                            ostool::run::qemu::run_qemu(
-                                ctx,
-                                RunQemuArgs {
-                                    qemu_config: qemu_args.qemu_config,
-                                    dtb_dump: qemu_args.dtb_dump,
-                                    show_output: true,
-                                },
-                            )
-                            .await?;
-                        }
-                        RunSubCommands::Uboot(uboot_args) => {
+                        if skip_build {
                             ostool::run::uboot::run_uboot(
                                 ctx,
                                 RunUbootArgs {
                                     config: uboot_args.uboot_config,
                                     show_output: true,
+                                    preloaded_config: preloaded_uboot,
                                 },
                             )
                             .await?;
+                        } else {
+                            let kind = CargoRunnerKind::Uboot {
+                                uboot_config: uboot_args.uboot_config,
+                            };
+                            ctx.cargo_run(cargo_cfg, &kind).await?;
                         }
                     }
-                }
+                },
+                build::config::BuildSystem::Custom(custom_cfg) => match args.command {
+                    RunSubCommands::Qemu(qemu_args) => {
+                        ctx.shell_run_cmd(&custom_cfg.build_cmd)?;
+                        ctx.set_elf_path(custom_cfg.elf_path.clone().into()).await;
+                        info!(
+                            "ELF {:?}: {}",
+                            ctx.arch,
+                            ctx.elf_path.as_ref().unwrap().display()
+                        );
+
+                        if custom_cfg.to_bin {
+                            ctx.objcopy_output_bin()?;
+                        }
+
+                        ostool::run::qemu::run_qemu(
+                            ctx,
+                            RunQemuArgs {
+                                qemu_config: qemu_args.qemu_config,
+                                dtb_dump: qemu_args.dtb_dump,
+                                show_output: true,
+                            },
+                        )
+                        .await?;
+                    }
+                    RunSubCommands::Uboot(uboot_args) => {
+                        let skip_build = preloaded_uboot
+                            .as_ref()
+                            .map_or(false, |(_, cfg)| cfg.bin_path.is_some());
+
+                        if !skip_build {
+                            ctx.shell_run_cmd(&custom_cfg.build_cmd)?;
+                            ctx.set_elf_path(custom_cfg.elf_path.clone().into()).await;
+                            info!(
+                                "ELF {:?}: {}",
+                                ctx.arch,
+                                ctx.elf_path.as_ref().unwrap().display()
+                            );
+
+                            if custom_cfg.to_bin {
+                                ctx.objcopy_output_bin()?;
+                            }
+                        }
+
+                        ostool::run::uboot::run_uboot(
+                            ctx,
+                            RunUbootArgs {
+                                config: uboot_args.uboot_config,
+                                show_output: true,
+                                preloaded_config: preloaded_uboot,
+                            },
+                        )
+                        .await?;
+                    }
+                },
             }
         }
         SubCommands::Menuconfig { mode } => {
@@ -176,6 +224,7 @@ impl From<UbootArgs> for RunUbootArgs {
         RunUbootArgs {
             config: value.uboot_config,
             show_output: true,
+            preloaded_config: None,
         }
     }
 }

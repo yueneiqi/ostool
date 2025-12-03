@@ -225,6 +225,9 @@ serial = "/dev/ttyUSB0"
 # 波特率
 baud_rate = "115200"
 
+# 已构建好的 kernel 二进制（可选，设置后会跳过 ostool build）
+# bin_path = "out/image.bin"
+
 # 设备树文件（可选）
 dtb_file = "tools/device_tree.dtb"
 
@@ -248,6 +251,8 @@ success_regex = ["Starting kernel", "Boot successful"]
 # 失败启动的正则表达式
 fail_regex = ["Boot failed", "Error loading kernel"]
 ```
+
+> 设置 `bin_path` 后，`ostool run uboot` 会跳过构建流程，直接用该二进制和配置的 FDT 生成 FIT 镜像。
 
 ### 环境变量支持
 

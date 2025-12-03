@@ -111,6 +111,7 @@ async fn main() -> anyhow::Result<()> {
                 RunUbootArgs {
                     config: args.config,
                     show_output: args.show_output,
+                    preloaded_config: None,
                 },
             )
             .await?;

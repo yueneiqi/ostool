@@ -225,6 +225,9 @@ serial = "/dev/ttyUSB0"
 # Baud rate
 baud_rate = "115200"
 
+# Prebuilt kernel binary (optional, set to skip `ostool build`)
+# bin_path = "out/image.bin"
+
 # Device tree file (optional)
 dtb_file = "tools/device_tree.dtb"
 
@@ -248,6 +251,8 @@ success_regex = ["Starting kernel", "Boot successful"]
 # Failure boot regex patterns
 fail_regex = ["Boot failed", "Error loading kernel"]
 ```
+
+> When `bin_path` is set, `ostool run uboot` skips the build step and packs the given binary (and optional FDT) directly into the FIT image.
 
 ### Environment Variable Support
 

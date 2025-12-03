@@ -18,7 +18,10 @@ use serde::{Deserialize, Serialize};
 use tokio::fs;
 use uboot_shell::UbootShell;
 
-use crate::{ctx::AppContext, run::tftp, sterm::SerialTerm, utils::replace_env_placeholders};
+use crate::{
+    build::config::BuildSystem, ctx::AppContext, run::tftp, sterm::SerialTerm,
+    utils::replace_env_placeholders,
+};
 
 /// FIT image 生成相关的错误消息常量
 mod errors {
@@ -35,6 +38,8 @@ pub struct UbootConfig {
     /// e.g., /dev/ttyUSB0 on linux, COM3 on Windows
     pub serial: String,
     pub baud_rate: String,
+    /// Optional kernel binary path. When set, ostool skips building and uses this binary directly.
+    pub bin_path: Option<String>,
     pub dtb_file: Option<String>,
     /// Kernel load address
     /// if not specified, use U-Boot env variable 'loadaddr'
@@ -72,15 +77,104 @@ pub struct Net {
     pub netmask: Option<String>,
 }
 
+fn resolve_path_relative(config_path: &Path, workspace: &Path, value: &str) -> PathBuf {
+    let path = Path::new(value);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        let base = config_path.parent().unwrap_or(workspace);
+        base.join(path)
+    }
+}
+
+fn infer_arch_from_build_config(ctx: &AppContext) -> Option<object::Architecture> {
+    if let Ok(val) = std::env::var("OSTOOL_ARCH") {
+        let v = val.to_lowercase();
+        return match v.as_str() {
+            "aarch64" | "arm64" => Some(object::Architecture::Aarch64),
+            "arm" | "armv7" | "armv7a" => Some(object::Architecture::Arm),
+            "loongarch64" => Some(object::Architecture::LoongArch64),
+            "riscv64" | "riscv" => Some(object::Architecture::Riscv64),
+            "x86_64" | "amd64" => Some(object::Architecture::X86_64),
+            _ => None,
+        };
+    }
+
+    let build_cfg = ctx.build_config.as_ref()?;
+
+    match &build_cfg.system {
+        BuildSystem::Cargo(cargo) => arch_from_target(&cargo.target),
+        BuildSystem::Custom(_) => None,
+    }
+}
+
+fn arch_from_target(target: &str) -> Option<object::Architecture> {
+    if target.contains("aarch64") {
+        Some(object::Architecture::Aarch64)
+    } else if target.contains("loongarch64") {
+        Some(object::Architecture::LoongArch64)
+    } else if target.contains("riscv64") {
+        Some(object::Architecture::Riscv64)
+    } else if target.contains("arm") {
+        Some(object::Architecture::Arm)
+    } else if target.contains("x86_64") {
+        Some(object::Architecture::X86_64)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RunUbootArgs {
     pub config: Option<PathBuf>,
     pub show_output: bool,
+    pub preloaded_config: Option<(PathBuf, UbootConfig)>,
 }
 
-pub async fn run_uboot(ctx: AppContext, args: RunUbootArgs) -> anyhow::Result<()> {
-    // Build logic will be implemented here
-    let config_path = match args.config.clone() {
+pub async fn run_uboot(mut ctx: AppContext, mut args: RunUbootArgs) -> anyhow::Result<()> {
+    let (config_path, config) = match args.preloaded_config.take() {
+        Some(v) => v,
+        None => load_uboot_config(&ctx, args.config.clone()).await?,
+    };
+
+    // When bin_path is specified, reuse it and skip objcopy/build later.
+    if let Some(bin_path) = config.bin_path.as_ref() {
+        let resolved = resolve_path_relative(&config_path, &ctx.workspace_folder, bin_path);
+        if !resolved.exists() {
+            anyhow::bail!("bin_path not exist: {}", resolved.display());
+        }
+
+        ctx.bin_path = Some(resolved);
+
+        // Best-effort architecture inference from build config target.
+        if ctx.arch.is_none() {
+            if let Some(arch) = infer_arch_from_build_config(&ctx) {
+                ctx.arch = Some(arch);
+            }
+        }
+    }
+
+    let baud_rate = config
+        .baud_rate
+        .parse::<u32>()
+        .with_context(|| anyhow!("baud_rate is not valid int"))?;
+
+    let mut runner = Runner {
+        ctx,
+        config,
+        baud_rate,
+        success_regex: vec![],
+        fail_regex: vec![],
+    };
+    runner.run().await?;
+    Ok(())
+}
+
+pub async fn load_uboot_config(
+    ctx: &AppContext,
+    config: Option<PathBuf>,
+) -> anyhow::Result<(PathBuf, UbootConfig)> {
+    let config_path = match config.clone() {
         Some(path) => path,
         None => ctx.workspace_folder.join(".uboot.toml"),
     };
@@ -91,9 +185,6 @@ pub async fn run_uboot(ctx: AppContext, args: RunUbootArgs) -> anyhow::Result<()
     let schema_json = serde_json::to_value(&schema)?;
     let schema_content = serde_json::to_string_pretty(&schema_json)?;
     fs::write(&schema_path, schema_content).await?;
-
-    // 初始化AppData
-    // let app_data = AppData::new(Some(&config_path), Some(schema_path))?;
 
     let config = if config_path.exists() {
         println!("Using U-Boot config: {}", config_path.display());
@@ -116,20 +207,7 @@ pub async fn run_uboot(ctx: AppContext, args: RunUbootArgs) -> anyhow::Result<()
         config
     };
 
-    let baud_rate = config
-        .baud_rate
-        .parse::<u32>()
-        .with_context(|| anyhow!("baud_rate is not valid int"))?;
-
-    let mut runner = Runner {
-        ctx,
-        config,
-        baud_rate,
-        success_regex: vec![],
-        fail_regex: vec![],
-    };
-    runner.run().await?;
-    Ok(())
+    Ok((config_path, config))
 }
 
 struct Runner {
@@ -182,11 +260,18 @@ impl Runner {
             Byte::from(kernel_data.len())
         );
 
-        let arch = match self.ctx.arch.as_ref().unwrap() {
-            object::Architecture::Aarch64 => "arm64",
-            object::Architecture::Arm => "arm",
-            object::Architecture::LoongArch64 => "loongarch64",
-            _ => todo!(),
+        let arch = match self.ctx.arch.as_ref() {
+            Some(object::Architecture::Aarch64) => "arm64",
+            Some(object::Architecture::Arm) => "arm",
+            Some(object::Architecture::LoongArch64) => "loongarch64",
+            Some(object::Architecture::Riscv64) => "riscv",
+            Some(object::Architecture::X86_64) => "x86",
+            None => {
+                anyhow::bail!(
+                    "Unknown architecture. Run a build once or set build.system.cargo.target so ostool can infer arch."
+                );
+            }
+            _ => anyhow::bail!("Unsupported architecture for FIT image"),
         };
 
         // 创建配置，与 test.its 文件中的参数一致
@@ -283,7 +368,9 @@ impl Runner {
 
     async fn _run(&mut self) -> anyhow::Result<()> {
         self.preper_regex()?;
-        self.ctx.objcopy_output_bin()?;
+        if self.ctx.bin_path.is_none() {
+            self.ctx.objcopy_output_bin()?;
+        }
 
         let kernel = self.ctx.bin_path.as_ref().ok_or(anyhow!("bin not exist"))?;
 
