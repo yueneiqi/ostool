@@ -25,6 +25,7 @@ macro_rules! dbg {
 const CTRL_C: u8 = 0x03;
 const INT_STR: &str = "<INTERRUPT>";
 const INT: &[u8] = INT_STR.as_bytes();
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct UbootShell {
     pub tx: Option<Box<dyn Write + Send>>,
@@ -119,9 +120,8 @@ impl UbootShell {
         Ok(())
     }
 
-    fn read_byte(&mut self) -> Result<u8> {
+    fn read_byte_with_timeout(&mut self, time_out: Duration) -> Result<u8> {
         let mut buff = [0u8; 1];
-        let time_out = Duration::from_secs(5);
         let start = Instant::now();
 
         loop {
@@ -143,12 +143,20 @@ impl UbootShell {
         }
     }
 
-    pub fn wait_for_reply(&mut self, val: &str) -> Result<String> {
+    fn read_byte(&mut self) -> Result<u8> {
+        self.read_byte_with_timeout(DEFAULT_TIMEOUT)
+    }
+
+    pub fn wait_for_reply_with_timeout(
+        &mut self,
+        val: &str,
+        timeout: Duration,
+    ) -> Result<String> {
         let mut reply = Vec::new();
         let mut display = Vec::new();
         debug!("wait for `{}`", val);
         loop {
-            let byte = self.read_byte()?;
+            let byte = self.read_byte_with_timeout(timeout)?;
             reply.push(byte);
             display.push(byte);
             if byte == b'\n' {
@@ -167,6 +175,10 @@ impl UbootShell {
             .to_string())
     }
 
+    pub fn wait_for_reply(&mut self, val: &str) -> Result<String> {
+        self.wait_for_reply_with_timeout(val, DEFAULT_TIMEOUT)
+    }
+
     pub fn cmd_without_reply(&mut self, cmd: &str) -> Result<()> {
         self.tx().write_all(cmd.as_bytes())?;
         self.tx().write_all("\n".as_bytes())?;
@@ -176,14 +188,14 @@ impl UbootShell {
         Ok(())
     }
 
-    fn _cmd(&mut self, cmd: &str) -> Result<String> {
+    fn _cmd(&mut self, cmd: &str, timeout: Duration) -> Result<String> {
         let _ = self.read_to_end(&mut vec![]);
         let ok_str = "cmd-ok";
         let cmd_with_id = format!("{cmd}&& echo {ok_str}");
         self.cmd_without_reply(&cmd_with_id)?;
         let perfix = self.perfix.clone();
         let res = self
-            .wait_for_reply(&perfix)?
+            .wait_for_reply_with_timeout(&perfix, timeout)?
             .trim_end()
             .trim_end_matches(self.perfix.as_str().trim())
             .trim_end()
@@ -204,11 +216,11 @@ impl UbootShell {
         }
     }
 
-    pub fn cmd(&mut self, cmd: &str) -> Result<String> {
+    pub fn cmd_with_timeout(&mut self, cmd: &str, timeout: Duration) -> Result<String> {
         info!("cmd: {cmd}");
         let mut retry = 3;
         while retry > 0 {
-            match self._cmd(cmd) {
+            match self._cmd(cmd, timeout) {
                 Ok(res) => return Ok(res),
                 Err(e) => {
                     warn!("cmd `{}` failed: {}, retrying...", cmd, e);
@@ -220,6 +232,10 @@ impl UbootShell {
         Err(Error::other(format!(
             "command `{cmd}` failed after retries",
         )))
+    }
+
+    pub fn cmd(&mut self, cmd: &str) -> Result<String> {
+        self.cmd_with_timeout(cmd, DEFAULT_TIMEOUT)
     }
 
     pub fn set_env(&mut self, name: impl Into<String>, value: impl Into<String>) -> Result<()> {
