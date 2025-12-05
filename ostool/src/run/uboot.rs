@@ -40,6 +40,9 @@ pub struct UbootConfig {
     pub baud_rate: String,
     /// Optional kernel binary path. When set, ostool skips building and uses this binary directly.
     pub bin_path: Option<String>,
+    /// Optional architecture hint (e.g. "aarch64", "arm", "riscv64", "loongarch64", "x86_64").
+    /// Mainly used together with `bin_path` when no build is run.
+    pub arch: Option<String>,
     pub dtb_file: Option<String>,
     /// Kernel load address
     /// if not specified, use U-Boot env variable 'loadaddr'
@@ -88,18 +91,6 @@ fn resolve_path_relative(config_path: &Path, workspace: &Path, value: &str) -> P
 }
 
 fn infer_arch_from_build_config(ctx: &AppContext) -> Option<object::Architecture> {
-    if let Ok(val) = std::env::var("OSTOOL_ARCH") {
-        let v = val.to_lowercase();
-        return match v.as_str() {
-            "aarch64" | "arm64" => Some(object::Architecture::Aarch64),
-            "arm" | "armv7" | "armv7a" => Some(object::Architecture::Arm),
-            "loongarch64" => Some(object::Architecture::LoongArch64),
-            "riscv64" | "riscv" => Some(object::Architecture::Riscv64),
-            "x86_64" | "amd64" => Some(object::Architecture::X86_64),
-            _ => None,
-        };
-    }
-
     let build_cfg = ctx.build_config.as_ref()?;
 
     match &build_cfg.system {
@@ -108,16 +99,31 @@ fn infer_arch_from_build_config(ctx: &AppContext) -> Option<object::Architecture
     }
 }
 
+fn arch_from_env() -> Option<object::Architecture> {
+    let val = std::env::var("OSTOOL_ARCH").ok()?;
+    let v = val.to_lowercase();
+    match v.as_str() {
+        "aarch64" | "arm64" => Some(object::Architecture::Aarch64),
+        "arm" | "armv7" | "armv7a" => Some(object::Architecture::Arm),
+        "loongarch64" => Some(object::Architecture::LoongArch64),
+        "riscv64" | "riscv" => Some(object::Architecture::Riscv64),
+        "x86_64" | "amd64" => Some(object::Architecture::X86_64),
+        _ => None,
+    }
+}
+
 fn arch_from_target(target: &str) -> Option<object::Architecture> {
-    if target.contains("aarch64") {
+    let t = target.to_lowercase();
+
+    if t.contains("aarch64") || t == "arm64" {
         Some(object::Architecture::Aarch64)
-    } else if target.contains("loongarch64") {
+    } else if t.contains("loongarch64") {
         Some(object::Architecture::LoongArch64)
-    } else if target.contains("riscv64") {
+    } else if t.contains("riscv64") || t == "riscv" {
         Some(object::Architecture::Riscv64)
-    } else if target.contains("arm") {
+    } else if t.contains("arm") {
         Some(object::Architecture::Arm)
-    } else if target.contains("x86_64") {
+    } else if t.contains("x86_64") || t == "amd64" {
         Some(object::Architecture::X86_64)
     } else {
         None
@@ -137,6 +143,20 @@ pub async fn run_uboot(mut ctx: AppContext, mut args: RunUbootArgs) -> anyhow::R
         None => load_uboot_config(&ctx, args.config.clone()).await?,
     };
 
+    // Arch resolution order: env (OSTOOL_ARCH) -> config arch -> build config target
+    if ctx.arch.is_none() {
+        if let Some(arch) = arch_from_env() {
+            ctx.arch = Some(arch);
+        } else if let Some(arch_str) = config.arch.as_ref() {
+            ctx.arch = arch_from_target(arch_str);
+            if ctx.arch.is_none() {
+                anyhow::bail!("Unsupported arch value in uboot config: {arch_str}");
+            }
+        } else if let Some(arch) = infer_arch_from_build_config(&ctx) {
+            ctx.arch = Some(arch);
+        }
+    }
+
     // When bin_path is specified, reuse it and skip objcopy/build later.
     if let Some(bin_path) = config.bin_path.as_ref() {
         let resolved = resolve_path_relative(&config_path, &ctx.workspace_folder, bin_path);
@@ -145,8 +165,7 @@ pub async fn run_uboot(mut ctx: AppContext, mut args: RunUbootArgs) -> anyhow::R
         }
 
         ctx.bin_path = Some(resolved);
-
-        // Best-effort architecture inference from build config target.
+        // If arch still unknown, try again via build config hint/env.
         if ctx.arch.is_none() {
             if let Some(arch) = infer_arch_from_build_config(&ctx) {
                 ctx.arch = Some(arch);

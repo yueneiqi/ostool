@@ -225,8 +225,13 @@ serial = "/dev/ttyUSB0"
 # Baud rate
 baud_rate = "115200"
 
+# Architecture hint (optional, pair with bin_path; e.g. aarch64/arm/riscv64/x86_64)
+# arch = "aarch64"
+
 # Prebuilt kernel binary (optional, set to skip `ostool build`)
 # bin_path = "out/image.bin"
+
+> When using `bin_path`, also set `OSTOOL_ARCH` or `arch` to tell FIT generation the target architecture.
 
 # Device tree file (optional)
 dtb_file = "tools/device_tree.dtb"

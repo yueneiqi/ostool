@@ -225,8 +225,13 @@ serial = "/dev/ttyUSB0"
 # 波特率
 baud_rate = "115200"
 
+# 内核架构提示（可选，与 bin_path 搭配使用，如 aarch64/arm/riscv64/x86_64）
+# arch = "aarch64"
+
 # 已构建好的 kernel 二进制（可选，设置后会跳过 ostool build）
 # bin_path = "out/image.bin"
+
+> 使用 `bin_path` 时，请同时通过 `OSTOOL_ARCH` 环境变量或 `arch` 字段指定架构，否则 FIT 镜像无法确定目标架构。
 
 # 设备树文件（可选）
 dtb_file = "tools/device_tree.dtb"
