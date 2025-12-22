@@ -228,6 +228,9 @@ baud_rate = "115200"
 # 内核架构提示（可选，与 bin_path 搭配使用，如 aarch64/arm/riscv64/x86_64）
 # arch = "aarch64"
 
+# 与 U-Boot 交互时的单条命令超时时间（毫秒，可选）
+# uboot_cmd_timeout = 8000
+
 # 已构建好的 kernel 二进制（可选，设置后会跳过 ostool build）
 # bin_path = "out/image.bin"
 

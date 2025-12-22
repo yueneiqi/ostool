@@ -58,6 +58,8 @@ pub struct UbootConfig {
     pub success_regex: Vec<String>,
     pub fail_regex: Vec<String>,
     pub uboot_cmd: Option<Vec<String>>,
+    /// Per-command timeout (milliseconds) when talking to U-Boot over serial
+    pub uboot_cmd_timeout: Option<u64>,
 }
 
 impl UbootConfig {
@@ -432,6 +434,11 @@ impl Runner {
         let mut net_ok = false;
 
         let mut uboot = handle.join().unwrap()?;
+        if let Some(timeout_ms) = self.config.uboot_cmd_timeout {
+            let timeout_ms = if timeout_ms == 0 { 1 } else { timeout_ms };
+            info!("Using U-Boot command timeout: {} ms", timeout_ms);
+            uboot.set_cmd_timeout(Duration::from_millis(timeout_ms));
+        }
         uboot.set_env("autoload", "yes")?;
 
         if let Some(ref cmds) = self.config.uboot_cmd {

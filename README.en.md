@@ -228,6 +228,9 @@ baud_rate = "115200"
 # Architecture hint (optional, pair with bin_path; e.g. aarch64/arm/riscv64/x86_64)
 # arch = "aarch64"
 
+# Per-command timeout for talking to U-Boot (milliseconds, optional)
+# uboot_cmd_timeout = 8000
+
 # Prebuilt kernel binary (optional, set to skip `ostool build`)
 # bin_path = "out/image.bin"
 

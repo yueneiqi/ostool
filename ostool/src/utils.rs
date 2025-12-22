@@ -180,19 +180,39 @@ pub fn replace_env_placeholders(input: &str) -> anyhow::Result<String> {
 
             // 只有找到完整的占位符才进行处理
             if found_closing_brace && placeholder.starts_with("env:") {
-                let env_var_name = &placeholder[4..]; // 跳过 "env:"
+                // 支持类似 shell 的默认值语法: ${env:VAR:-default}
+                // 当环境变量不存在或值为空时，使用默认值
+                let env_expr = &placeholder[4..]; // 跳过 "env:"
+                let (env_var_name, default) = match env_expr.find(":-") {
+                    Some(pos) => (&env_expr[..pos], Some(&env_expr[pos + 2..])),
+                    None => (env_expr, None),
+                };
 
-                // 获取环境变量值，如果不存在则替换为空字符串
-                match env::var(env_var_name) {
-                    Ok(value) => {
-                        println!("Using {env_var_name}={value}");
-                        result.push_str(&value)
-                    }
-                    Err(_) => {
-                        // 环境变量不存在时替换为空字符串，不返回错误
-                        result.push_str("");
-                    }
+                // 空的变量名保持与旧行为一致，返回空字符串
+                if env_var_name.is_empty() {
+                    result.push_str("");
+                    continue;
                 }
+
+                let env_value = env::var(env_var_name).ok();
+                let value = if let Some(val) = env_value {
+                    if !val.is_empty() {
+                        println!("Using {env_var_name}={val}");
+                        val
+                    } else if let Some(default) = default {
+                        println!("Using default {env_var_name}={default}");
+                        default.to_string()
+                    } else {
+                        "".to_string()
+                    }
+                } else if let Some(default) = default {
+                    println!("Using default {env_var_name}={default}");
+                    default.to_string()
+                } else {
+                    "".to_string()
+                };
+
+                result.push_str(&value);
             } else {
                 // 不是完整的占位符或不是环境变量占位符，保持原样
                 result.push_str("${");
@@ -318,6 +338,35 @@ mod tests {
             env::set_var("EMPTY_VAR", "");
         }
         assert_eq!(replace_env_placeholders("${env:EMPTY_VAR}").unwrap(), "");
+    }
+
+    #[test]
+    fn test_default_value_syntax() {
+        use std::env;
+
+        unsafe {
+            env::remove_var("PLACEHOLDER_DEFAULT_TEST");
+        }
+        assert_eq!(
+            replace_env_placeholders("${env:PLACEHOLDER_DEFAULT_TEST:-123}").unwrap(),
+            "123"
+        );
+
+        unsafe {
+            env::set_var("PLACEHOLDER_DEFAULT_TEST", "456");
+        }
+        assert_eq!(
+            replace_env_placeholders("${env:PLACEHOLDER_DEFAULT_TEST:-123}").unwrap(),
+            "456"
+        );
+
+        unsafe {
+            env::set_var("PLACEHOLDER_DEFAULT_TEST", "");
+        }
+        assert_eq!(
+            replace_env_placeholders("${env:PLACEHOLDER_DEFAULT_TEST:-123}").unwrap(),
+            "123"
+        );
     }
 
     #[test]

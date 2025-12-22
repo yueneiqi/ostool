@@ -31,6 +31,7 @@ pub struct UbootShell {
     pub tx: Option<Box<dyn Write + Send>>,
     pub rx: Option<Box<dyn Read + Send>>,
     perfix: String,
+    cmd_timeout: Duration,
 }
 
 impl UbootShell {
@@ -40,6 +41,7 @@ impl UbootShell {
             tx: Some(Box::new(tx)),
             rx: Some(Box::new(rx)),
             perfix: "".to_string(),
+            cmd_timeout: DEFAULT_TIMEOUT,
         };
         s.wait_for_shell()?;
         debug!("shell ready, perfix: `{}`", s.perfix);
@@ -147,11 +149,7 @@ impl UbootShell {
         self.read_byte_with_timeout(DEFAULT_TIMEOUT)
     }
 
-    pub fn wait_for_reply_with_timeout(
-        &mut self,
-        val: &str,
-        timeout: Duration,
-    ) -> Result<String> {
+    pub fn wait_for_reply_with_timeout(&mut self, val: &str, timeout: Duration) -> Result<String> {
         let mut reply = Vec::new();
         let mut display = Vec::new();
         debug!("wait for `{}`", val);
@@ -177,6 +175,10 @@ impl UbootShell {
 
     pub fn wait_for_reply(&mut self, val: &str) -> Result<String> {
         self.wait_for_reply_with_timeout(val, DEFAULT_TIMEOUT)
+    }
+
+    pub fn set_cmd_timeout(&mut self, timeout: Duration) {
+        self.cmd_timeout = timeout;
     }
 
     pub fn cmd_without_reply(&mut self, cmd: &str) -> Result<()> {
@@ -235,7 +237,7 @@ impl UbootShell {
     }
 
     pub fn cmd(&mut self, cmd: &str) -> Result<String> {
-        self.cmd_with_timeout(cmd, DEFAULT_TIMEOUT)
+        self.cmd_with_timeout(cmd, self.cmd_timeout)
     }
 
     pub fn set_env(&mut self, name: impl Into<String>, value: impl Into<String>) -> Result<()> {
